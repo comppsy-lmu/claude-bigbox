@@ -12,16 +12,16 @@ server. Claude stays on your laptop and talks to bigbox over SSH.
 
 ## Install
 
-In Claude Code:
+In a terminal (this also works if you use Claude Code inside VS Code):
 
-```
-/plugin marketplace add comppsy-lmu/claude-bigbox
-/plugin install bigbox@claude-bigbox
+```bash
+claude plugin marketplace add comppsy-lmu/claude-bigbox
+claude plugin install bigbox@claude-bigbox
 ```
 
-Then type `/bigbox:setup` and run the command it gives you in a terminal. Setup asks
-for the details above and installs an SSH key for this laptop. You type each password
-once. Running it again is safe.
+Then start a new Claude Code session, type `/bigbox:setup` and run the command it gives
+you in a terminal. Setup asks for the details above and installs an SSH key for this
+laptop. You type each password once. Running it again is safe.
 
 If you lose a laptop, tell the admin so they can remove its key.
 
@@ -42,9 +42,12 @@ Claude asks before running more than three jobs of yours at once.
 
 ## Updates
 
-`/plugin marketplace update claude-bigbox`.
+```bash
+claude plugin marketplace update claude-bigbox
+claude plugin update bigbox@claude-bigbox
+```
 
-The box is shared, so kill crashed jobs; they hold on to memory and GPUs.
+Then start a new Claude Code session.
 
 ## Maintenance
 
@@ -74,8 +77,8 @@ Removing a person: `sudo usermod -e 1 <name>` on bigbox, or delete the account.
 the jump password, see `jumphost/README.md`.
 
 Every commit reaches everyone's laptop on their next update, including the
-instructions Claude follows. Keep two-factor login on the GitHub account, and don't
-rename or delete the repo; someone else could take over the name.
+instructions Claude follows. Keep two-factor login on for everyone in the GitHub
+organisation, and don't rename or delete the repo; someone else could take over the name.
 
 Don't set a `version` in `marketplace.json`. Without one, every commit is a new
 version.

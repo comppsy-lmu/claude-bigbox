@@ -9,6 +9,9 @@ You run on the user's laptop. bigbox is a shared compute server; reach it with
 `ssh bigbox '...'`. Other people's jobs, Jupyter notebooks and the Ollama models behind
 Open WebUI use the same GPUs, CPU and RAM.
 
+`bigbox-status` and `bigbox-run` run on the laptop and connect to bigbox themselves;
+never call them over ssh.
+
 ## Running jobs
 
 - Start every remote command with `source ~/.agentrc &&`. Each ssh call is a fresh
