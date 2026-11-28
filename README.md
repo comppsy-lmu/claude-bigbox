@@ -15,7 +15,7 @@ server. Claude stays on your laptop and talks to bigbox over SSH.
 In Claude Code:
 
 ```
-/plugin marketplace add adriansteffan/claude-bigbox
+/plugin marketplace add comppsy-lmu/claude-bigbox
 /plugin install bigbox@claude-bigbox
 ```
 

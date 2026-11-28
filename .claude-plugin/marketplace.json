@@ -1,6 +1,6 @@
 {
   "name": "claude-bigbox",
-  "owner": { "name": "Adrian Steffan" },
+  "owner": { "name": "comppsy-lmu" },
   "plugins": [
     {
       "name": "bigbox",
