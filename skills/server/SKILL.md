@@ -37,6 +37,8 @@ never call them over ssh.
   one-liners.
 - Data lives in `$DATA_DIR`. Inspect it with a small script that prints a summary;
   don't download large data.
+- Projects, caches and `$DATA_DIR` are on `/scratch`, the large volume. Keep big files
+  there, not elsewhere in the home folder, which shares the small system disk.
 
 ## Packages
 

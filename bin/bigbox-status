@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/servers.conf"
 source "$ROOT/lib/connection.sh"
 bigbox_check || exit 2
-ssh bigbox "MAX_JOBS=$MAX_JOBS python3 -" <<'PY'
+ssh bigbox "MAX_JOBS=$MAX_JOBS SCRATCH_DIR=$SCRATCH_DIR python3 -" <<'PY'
 import datetime as dt, json, os, pwd, re, subprocess, time, urllib.request
 
 def run(*cmd):
@@ -120,13 +120,29 @@ for line in ended[-3:]:
     print(f"Ended when RAM ran out: {line}")
 
 seen = set()
-for name, path in (("home", os.path.expanduser("~")), ("system", "/")):
-    if os.stat(path).st_dev in seen:
+scratch = os.path.dirname(os.environ.get("SCRATCH_DIR", "/scratch/x"))
+for name, path in (("home", os.path.expanduser("~")), ("system", "/"), ("scratch", scratch)):
+    if not os.path.isdir(path) or os.stat(path).st_dev in seen:
         continue
     seen.add(os.stat(path).st_dev)
     s = os.statvfs(path)
     free, total = s.f_bavail * s.f_frsize / 1024 ** 3, s.f_blocks * s.f_frsize / 1024 ** 3
     print(f"Disk: {name} {free:.0f} GB free of {total:.0f} GB")
+
+try:
+    with open("/proc/mdstat") as f:
+        mdstat = f.read()
+except OSError:
+    mdstat = ""
+for name, body in re.findall(r"^(md\d+) : (.*?)(?=^md\d+ :|^unused devices)", mdstat, re.S | re.M):
+    drives = re.search(r"\[(\d+)/(\d+)\]", body)
+    text = "all drives fine"
+    if drives and drives.group(1) != drives.group(2):
+        text = f"{int(drives.group(1)) - int(drives.group(2))} of {drives.group(1)} drives missing or rebuilding"
+    busy = re.search(r"(recovery|resync|reshape|check) = *([\d.]+)%.*?finish=([\d.]+)min", body, re.S)
+    if busy:
+        text += f"; {busy.group(1)} at {busy.group(2)}%, about {float(busy.group(3)) / 60:.1f} h left"
+    print(f"RAID: {name} {text}")
 
 jobs = run("tmux", "ls", "-F", "#{session_name} #{session_created}").split("\n")
 jobs = [j.split() for j in jobs if j.strip()]

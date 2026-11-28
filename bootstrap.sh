@@ -13,9 +13,13 @@ if [ ${#need[@]} -gt 0 ]; then
   exit 1
 fi
 
-WORK="$HOME/work"
-
-mkdir -p "$WORK" "$DATA_DIR" "$HOME/logs" "$HOME/.local/bin" "$CACHE_DIR/tmp"
+CACHE_DIR="$SCRATCH_DIR/cache"
+DATA_DIR="$SCRATCH_DIR/data"
+install -d -m 700 "$SCRATCH_DIR"
+mkdir -p "$SCRATCH_DIR/work" "$DATA_DIR" "$CACHE_DIR/tmp" "$HOME/logs" "$HOME/.local/bin"
+# bigbox-run uses ~/work. Keeping it on the same volume as the uv cache lets uv
+# hard-link packages, so each project's venv costs almost no space.
+[ -e "$HOME/work" ] || ln -s "$SCRATCH_DIR/work" "$HOME/work"
 
 # uv installs into ~/.local/bin
 if [ ! -x "$HOME/.local/bin/uv" ]; then
@@ -59,7 +63,8 @@ fi
 CHECK="$CACHE_DIR/tmp/gpu-check"
 rm -rf "$CHECK"
 uv venv -q --python 3.11 "$CHECK"
-uv pip install -q --python "$CHECK/bin/python" torch numpy
+echo "Installing torch to check the GPUs (about 3 GB the first time, a few minutes)..."
+uv pip install --python "$CHECK/bin/python" torch numpy
 
 "$CHECK/bin/python" - <<'PY'
 import torch

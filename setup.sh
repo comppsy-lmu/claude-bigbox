@@ -16,6 +16,8 @@ confirm() { local v d=${2:-y}; read -r -p "  $1 [$([[ $d == y ]] && echo Y/n || 
 [[ $EUID -eq 0 ]] && die "Don't run this with sudo. Run it as your normal user: bash setup.sh"
 command -v ssh >/dev/null || die "ssh not found. Install OpenSSH first."
 
+# $USER isn't set everywhere (docker exec, some minimal shells).
+ME="${USER:-$(id -un)}"
 SSH_DIR="$HOME/.ssh"; CONF_DIR="$SSH_DIR/config.d"; KEY="$SSH_DIR/id_ed25519"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 mkdir -p "$CONF_DIR"; chmod 700 "$SSH_DIR"
@@ -29,12 +31,12 @@ JUMP_ADDR=$(ask "Jump host address (leave empty if you reach bigbox directly)" "
 JUMP_PORT=22
 if [[ -n $JUMP_ADDR ]]; then
   JUMP_PORT=$(ask "Jump host SSH port" "22")
-  JUMP_USER=$(ask "Username on the jump host" "${JUMP_USER:-$USER}")
+  JUMP_USER=$(ask "Username on the jump host" "${JUMP_USER:-$ME}")
 fi
 BOX_ADDR=$(ask "bigbox address" "")
 [[ -n $BOX_ADDR ]] || die "The bigbox address is required."
 BOX_PORT=$(ask "bigbox SSH port" "22")
-BOX_USER=$(ask "Your username on bigbox" "$USER")
+BOX_USER=$(ask "Your username on bigbox" "$ME")
 valid "jump host address" "$JUMP_ADDR"; valid "bigbox address" "$BOX_ADDR"
 [[ $JUMP_PORT =~ ^[0-9]+$ && $BOX_PORT =~ ^[0-9]+$ ]] || die "SSH ports should be numbers."
 valid "jump host username" "$JUMP_USER"; valid "bigbox username" "$BOX_USER"
@@ -90,7 +92,7 @@ if [[ -f $KEY ]]; then
   ok "Reusing existing key $KEY"
   ssh-keygen -y -P "" -f "$KEY" >/dev/null 2>&1 || HAS_PASS=yes
 else
-  LABEL="$USER@$(hostname -s 2>/dev/null || hostname)"
+  LABEL="$ME@$(hostname -s 2>/dev/null || hostname)"
   echo "  A passphrase is optional. Skipping it is fine if your disk is encrypted."
   if confirm "Protect the key with a passphrase?" n; then
     ssh-keygen -t ed25519 -C "$LABEL" -f "$KEY"; HAS_PASS=yes
@@ -149,8 +151,8 @@ if ssh bigbox 'test -f ~/.agentrc'; then
   ok "Your account on bigbox is already set up"
 elif confirm "Set up your bigbox account now? Takes a few minutes." y; then
   scp -q "$SCRIPT_DIR/bootstrap.sh" bigbox:~/
-  # $HOME in the servers.conf values is expanded on bigbox, not here.
-  ssh bigbox "TORCH_CUDA=$TORCH_CUDA CACHE_DIR=$CACHE_DIR DATA_DIR=$DATA_DIR bash ~/bootstrap.sh"
+  # $USER in SCRATCH_DIR is expanded on bigbox, not here.
+  ssh bigbox "TORCH_CUDA=$TORCH_CUDA SCRATCH_DIR=$SCRATCH_DIR bash ~/bootstrap.sh"
 fi
 
 say "Done. Claude can now use bigbox from any project."

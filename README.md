@@ -33,9 +33,9 @@ with `bigbox-run` and fetches the results from `outputs/`. Before starting, it c
 with `bigbox-status` who is using the GPUs, CPU and RAM, and when something fails it
 tells you whether it's your code, a busy box, or something for the admin.
 
-Each project gets its own Python environment on bigbox, built from its
-`requirements.txt`. R has lme4, brms, rstan, tidyverse and many more installed; other
-packages go into your own R library.
+Projects, caches and data live on `/scratch`, a 3.6 TB RAID volume. Each project gets
+its own Python environment there, built from its `requirements.txt`. R has lme4, brms,
+rstan, tidyverse and many more installed; other packages go into your own R library.
 
 The box is shared, so stop jobs you no longer need; they hold on to memory and GPUs.
 Claude asks before running more than three jobs of yours at once.
@@ -53,7 +53,7 @@ Then start a new Claude Code session.
 
 | Path | |
 | --- | --- |
-| `servers.conf` | Shared settings: jump account, torch CUDA build, cache and data folders, job limit |
+| `servers.conf` | Shared settings: jump account, torch CUDA build, scratch folder, job limit |
 | `skills/server/SKILL.md` | Rules Claude follows on bigbox |
 | `skills/setup/SKILL.md` | The `/bigbox:setup` command |
 | `bin/bigbox-run` | Copies a project to bigbox and starts a job |
