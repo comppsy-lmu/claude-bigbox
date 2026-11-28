@@ -120,7 +120,7 @@ for line in ended[-3:]:
     print(f"Ended when RAM ran out: {line}")
 
 seen = set()
-scratch = os.path.dirname(os.environ.get("SCRATCH_DIR", "/scratch/x"))
+scratch = os.path.dirname(os.environ["SCRATCH_DIR"])
 for name, path in (("home", os.path.expanduser("~")), ("system", "/"), ("scratch", scratch)):
     if not os.path.isdir(path) or os.stat(path).st_dev in seen:
         continue

@@ -12,7 +12,7 @@ bigbox_check() {
       if [[ $err == *"Permission denied"* ]]; then
         echo "bigbox refused this laptop's key. Run /bigbox:setup again." >&2
       else
-        echo "bigbox is offline: the jump host answers, but bigbox behind it doesn't (its Wi-Fi or tunnel is down). Nothing to fix on your side; tell the admin if it lasts." >&2
+        echo "bigbox is offline: the jump host answers, but bigbox behind it doesn't. Nothing to fix on your side; tell the admin if it lasts." >&2
       fi
     elif [[ $jerr == *"Permission denied"* ]]; then
       echo "The jump host refused this laptop's key. Run /bigbox:setup again." >&2
