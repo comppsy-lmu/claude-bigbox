@@ -1,0 +1,22 @@
+#!/bin/sh
+# Login shell and sshd ForceCommand of the bigboxjump account. sshd itself forwards to bigbox.
+# Commands: "true" (setup.sh's key check) and "enroll" (add the public key on stdin).
+case "$SSH_ORIGINAL_COMMAND" in
+  true) ;;
+  enroll)
+    # Only password logins may add keys, so a new password plus an empty key file revokes everyone.
+    grep -q '^password' "${SSH_USER_AUTH:-/dev/null}" \
+      || { echo "Adding a key needs a login with the shared password." >&2; exit 1; }
+    key=$(head -c 4096 | head -n 1)
+    case "$key" in
+      ssh-ed25519\ *|ecdsa-sha2-*\ *|sk-*\ *|ssh-rsa\ *) ;;
+      *) echo "That is not a valid public key." >&2; exit 1 ;;
+    esac
+    printf '%s\n' "$key" | ssh-keygen -lf - >/dev/null 2>&1 \
+      || { echo "That is not a valid public key." >&2; exit 1; }
+    [ "$(wc -l < ~/.ssh/authorized_keys)" -lt 200 ] \
+      || { echo "Too many keys registered; ask the admin." >&2; exit 1; }
+    grep -qxF "$key" ~/.ssh/authorized_keys || printf '%s\n' "$key" >> ~/.ssh/authorized_keys
+    ;;
+  *) echo "This account only forwards connections to bigbox." >&2; exit 1 ;;
+esac

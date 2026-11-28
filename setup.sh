@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# setup.sh — one-time interactive setup for GPU server access from this laptop.
-# Run as your normal user (NOT sudo):   bash setup.sh
-# Server addresses and settings come from servers.conf next to this script.
-# Safe to re-run: it overwrites its own config file and reuses an existing key.
+# setup.sh: connect this laptop to bigbox. Run in a terminal as your normal user.
+# Shared settings come from servers.conf; addresses, ports and usernames are asked for.
+# Safe to re-run.
 set -euo pipefail
 
 say()  { printf '\n\033[1m%s\033[0m\n' "$*"; }
@@ -10,9 +9,9 @@ ok()   { printf '  \033[32m✓\033[0m %s\n' "$*"; }
 warn() { printf '  \033[33m!\033[0m %s\n' "$*"; }
 die()  { printf '  \033[31m✗\033[0m %s\n' "$*" >&2; exit 1; }
 ask()  { local v; read -r -p "  $1 [${2:-}]: " v; v="${v:-${2:-}}"; v="${v#"${v%%[![:space:]]*}"}"; printf '%s' "${v%"${v##*[![:space:]]}"}"; }
-# addresses and usernames: letters, digits, . - _ : @ only (no spaces, no config syntax)
-valid() { [[ -z $2 || $2 =~ ^[A-Za-z0-9._:@-]+$ ]] || die "Invalid $1: '$2'. Use letters, digits and . - _ : only."; }
-confirm() { local v; read -r -p "  $1 [${2:-y}/n]: " v; v="${v:-${2:-y}}"; [[ $v =~ ^[Yy] ]]; }
+# Values go into the SSH config, so only allow characters that are safe there.
+valid() { [[ -z $2 || $2 =~ ^[A-Za-z0-9._:@-]+$ ]] || die "Invalid $1: '$2'. Use letters, digits and . - _ : @ only."; }
+confirm() { local v d=${2:-y}; read -r -p "  $1 [$([[ $d == y ]] && echo Y/n || echo y/N)]: " v; v="${v:-$d}"; [[ $v =~ ^[Yy] ]]; }
 
 [[ $EUID -eq 0 ]] && die "Don't run this with sudo. Run it as your normal user: bash setup.sh"
 command -v ssh >/dev/null || die "ssh not found. Install OpenSSH first."
@@ -21,51 +20,50 @@ SSH_DIR="$HOME/.ssh"; CONF_DIR="$SSH_DIR/config.d"; KEY="$SSH_DIR/id_ed25519"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 mkdir -p "$CONF_DIR"; chmod 700 "$SSH_DIR"
 
-# ---------------------------------------------------------------- settings
 CONF_FILE="$SCRIPT_DIR/servers.conf"
 [[ -f $CONF_FILE ]] || die "servers.conf not found next to setup.sh."
-JUMP_ADDR=""; GPU_ADDR=""; TORCH_CUDA="cu124"; CACHE_DIR='$HOME/.cache'; DATA_DIR='$HOME/data'; THREADS=8
-# shellcheck disable=SC1090
 source "$CONF_FILE"
-[[ $JUMP_ADDR == JUMP_HOST_ADDRESS || $GPU_ADDR == GPU_SERVER_ADDRESS || -z $GPU_ADDR ]] \
-  && die "Fill in the addresses in servers.conf first."
-valid "JUMP_ADDR in servers.conf" "$JUMP_ADDR"; valid "GPU_ADDR in servers.conf" "$GPU_ADDR"
-[[ $TORCH_CUDA =~ ^cu[0-9]+$ ]] || die "TORCH_CUDA in servers.conf should look like cu124."
-[[ $THREADS =~ ^[0-9]+$ ]] || die "THREADS in servers.conf should be a number."
 
 say "Your details (press Enter to accept the value in brackets)"
-[[ -n $JUMP_ADDR ]] && echo "  Jump host:  $JUMP_ADDR"
-echo "  GPU server: $GPU_ADDR"
-JUMP_USER=""
-[[ -n $JUMP_ADDR ]] && JUMP_USER=$(ask "Your username on the jump host" "$USER")
-GPU_USER=$(ask "Your username on the GPU server" "${JUMP_USER:-$USER}")
-LABEL=$(ask "Label for this laptop's key" "$USER@$(hostname -s 2>/dev/null || hostname)")
-valid "jump host username" "$JUMP_USER"; valid "GPU server username" "$GPU_USER"
-valid "key label" "$LABEL"
+JUMP_ADDR=$(ask "Jump host address (leave empty if you reach bigbox directly)" "")
+JUMP_PORT=22
+if [[ -n $JUMP_ADDR ]]; then
+  JUMP_PORT=$(ask "Jump host SSH port" "22")
+  JUMP_USER=$(ask "Username on the jump host" "${JUMP_USER:-$USER}")
+fi
+BOX_ADDR=$(ask "bigbox address" "")
+[[ -n $BOX_ADDR ]] || die "The bigbox address is required."
+BOX_PORT=$(ask "bigbox SSH port" "22")
+BOX_USER=$(ask "Your username on bigbox" "$USER")
+valid "jump host address" "$JUMP_ADDR"; valid "bigbox address" "$BOX_ADDR"
+[[ $JUMP_PORT =~ ^[0-9]+$ && $BOX_PORT =~ ^[0-9]+$ ]] || die "SSH ports should be numbers."
+valid "jump host username" "$JUMP_USER"; valid "bigbox username" "$BOX_USER"
 
-# ---------------------------------------------------------------- ssh config
 say "Writing SSH config"
-CONF="$CONF_DIR/gpubox"
+CONF="$CONF_DIR/bigbox"
 {
-  echo "# written by setup.sh — re-run the script to change"
+  echo "# Written by setup.sh. Re-run it to change this file."
   if [[ -n $JUMP_ADDR ]]; then
     cat <<EOF
-Host jumphost
+Host bigbox-jump
   HostName $JUMP_ADDR
+  Port $JUMP_PORT
   User $JUMP_USER
-  ControlMaster auto
-  ControlPath ~/.ssh/cm-%C
-  ControlPersist 30m
 
 EOF
   fi
   cat <<EOF
-Host gpubox
-  HostName $GPU_ADDR
-  User $GPU_USER
+Host bigbox
+  HostName $BOX_ADDR
+  Port $BOX_PORT
+  User $BOX_USER
 EOF
-  [[ -n $JUMP_ADDR ]] && echo "  ProxyJump jumphost"
+  [[ -n $JUMP_ADDR ]] && echo "  ProxyJump bigbox-jump"
   cat <<EOF
+
+Host bigbox bigbox-jump
+  StrictHostKeyChecking ask
+  ForwardAgent no
   ControlMaster auto
   ControlPath ~/.ssh/cm-%C
   ControlPersist 30m
@@ -86,15 +84,14 @@ if ! grep -qE '^\s*Include\s+~/.ssh/config.d/\*' "$SSH_DIR/config"; then
 fi
 chmod 600 "$SSH_DIR/config"
 
-# ---------------------------------------------------------------- key
 say "SSH key"
 HAS_PASS=no
 if [[ -f $KEY ]]; then
   ok "Reusing existing key $KEY"
   ssh-keygen -y -P "" -f "$KEY" >/dev/null 2>&1 || HAS_PASS=yes
 else
-  echo "  A passphrase is optional. Without one there's nothing to unlock, ever;"
-  echo "  that's fine if your disk is encrypted (FileVault/BitLocker/LUKS)."
+  LABEL="$USER@$(hostname -s 2>/dev/null || hostname)"
+  echo "  A passphrase is optional. Skipping it is fine if your disk is encrypted."
   if confirm "Protect the key with a passphrase?" n; then
     ssh-keygen -t ed25519 -C "$LABEL" -f "$KEY"; HAS_PASS=yes
   else
@@ -107,7 +104,7 @@ if [[ $HAS_PASS == yes ]]; then
   if [[ $(uname) == Darwin ]]; then
     install -m 600 /dev/null "$CONF_DIR/00-keychain"
     cat > "$CONF_DIR/00-keychain" <<EOF
-Host *
+Host bigbox bigbox-jump
   AddKeysToAgent yes
   UseKeychain yes
 EOF
@@ -122,47 +119,38 @@ EOF
   fi
 fi
 
-# ---------------------------------------------------------------- install key
-copy_key() {  # $1 = host alias
-  if ssh -o BatchMode=yes -o ConnectTimeout=10 "$1" true 2>/dev/null; then
-    ok "$1: key already works"; return
-  fi
-  echo "  Installing key on $1 — enter your password (and 2FA, if asked):"
-  if command -v ssh-copy-id >/dev/null; then
-    ssh-copy-id -i "$KEY.pub" -o BatchMode=no "$1" \
-      || die "Couldn't install the key on $1. Check the address and username, then re-run."
+say "Installing the key"
+if [[ -n $JUMP_ADDR ]]; then
+  if ssh -o BatchMode=yes -o ConnectTimeout=10 bigbox-jump true 2>/dev/null; then
+    ok "jump host: key already works"
   else
-    ssh -o BatchMode=no "$1" 'umask 077; mkdir -p ~/.ssh; cat >> ~/.ssh/authorized_keys' < "$KEY.pub" \
-      || die "Couldn't install the key on $1. Check the address and username, then re-run."
+    # The jump account has no shell for ssh-copy-id; jumphost/bigbox-jump takes the key on stdin.
+    echo "  Registering the key on the jump host. Enter the jump host password (nothing shows while you type):"
+    ssh -o BatchMode=no bigbox-jump enroll < "$KEY.pub" \
+      || die "Couldn't register the key on the jump host. Check its address, port, username and password, then re-run."
+    ok "jump host: key registered"
   fi
-  ok "$1: key installed"
-}
-
-say "Installing your key on the server(s)"
-[[ -n $JUMP_ADDR ]] && copy_key jumphost
-copy_key gpubox
-
-# ---------------------------------------------------------------- verify
-say "Checking the connection"
-if ssh -o ConnectTimeout=15 gpubox true 2>/dev/null; then
-  ok "Connected silently — Claude can use the server."
+fi
+if ssh -o BatchMode=yes -o ConnectTimeout=10 bigbox true 2>/dev/null; then
+  ok "bigbox: key already works"
 else
-  warn "Silent login failed. If the jump host uses 2FA, open the connection manually:"
-  echo "      ssh -o BatchMode=no -fN gpubox"
-  echo "  Run that whenever the connection has been idle for 30+ minutes, then start Claude."
-  if confirm "Try that now?" y; then
-    ssh -o BatchMode=no -fN gpubox && ssh gpubox true && ok "Connected."
-  fi
+  echo "  Installing the key on bigbox. Enter your bigbox password (nothing shows while you type):"
+  ssh-copy-id -i "$KEY.pub" -o BatchMode=no bigbox \
+    || die "Couldn't install the key on bigbox. Check the address, username and password, then re-run."
+  ok "bigbox: key installed"
 fi
 
-# ---------------------------------------------------------------- bootstrap
-if [[ -f $SCRIPT_DIR/bootstrap.sh ]] && ssh gpubox true 2>/dev/null; then
-  if ssh gpubox 'test -f ~/.agentrc' 2>/dev/null; then
-    ok "Server already bootstrapped for $GPU_USER"
-  elif confirm "Server not set up for your account yet. Run bootstrap.sh now? (takes a few minutes)" y; then
-    scp -q "$SCRIPT_DIR/bootstrap.sh" gpubox:~/
-    ssh gpubox "TORCH_CUDA=$TORCH_CUDA THREADS=$THREADS CACHE_DIR=$(printf %q "$CACHE_DIR") DATA_DIR=$(printf %q "$DATA_DIR") bash ~/bootstrap.sh"
-  fi
+say "Checking the connection"
+ssh -o ConnectTimeout=15 bigbox true 2>/dev/null \
+  || die "Logging in to bigbox with the key failed. Re-run setup; if that doesn't help, ask the admin."
+ok "Connected."
+
+if ssh bigbox 'test -f ~/.agentrc'; then
+  ok "Your account on bigbox is already set up"
+elif confirm "Set up your bigbox account now? Takes a few minutes." y; then
+  scp -q "$SCRIPT_DIR/bootstrap.sh" bigbox:~/
+  # $HOME in the servers.conf values is expanded on bigbox, not here.
+  ssh bigbox "TORCH_CUDA=$TORCH_CUDA CACHE_DIR=$CACHE_DIR DATA_DIR=$DATA_DIR bash ~/bootstrap.sh"
 fi
 
-say "Done. Start Claude Code in the project folder."
+say "Done. Claude can now use bigbox from any project."

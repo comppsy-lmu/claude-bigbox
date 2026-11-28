@@ -1,46 +1,81 @@
-# Remote GPU access for Claude Code
+# bigbox
 
-Claude runs on your laptop and uses the GPU server over SSH for compute. No root needed.
+A Claude Code plugin for running heavy jobs (CPU, RAM, GPU) on bigbox, the shared
+server. Claude stays on your laptop and talks to bigbox over SSH.
 
-## Files
+## What you need from the admin
 
-| File | What it is |
+- the jump host address and password
+- bigbox's address and SSH port
+- your username and password on bigbox
+- the fingerprints of both servers, to check against what setup shows you
+
+## Install
+
+In Claude Code:
+
+```
+/plugin marketplace add adriansteffan/claude-bigbox
+/plugin install bigbox@claude-bigbox
+```
+
+Then type `/bigbox:setup` and run the command it gives you in a terminal. Setup asks
+for the details above and installs an SSH key for this laptop. You type each password
+once. Running it again is safe.
+
+If you lose a laptop, tell the admin so they can remove its key.
+
+## Use
+
+From any project, ask Claude to run something on bigbox, for example "fit this model
+on bigbox". Claude copies the project to `~/work/<project>/` there, starts the script
+with `bigbox-run` and fetches the results from `outputs/`. Before starting, it checks
+with `bigbox-status` who is using the GPUs, CPU and RAM, and when something fails it
+tells you whether it's your code, a busy box, or something for the admin.
+
+Each project gets its own Python environment on bigbox, built from its
+`requirements.txt`. R has lme4, brms, rstan, tidyverse and many more installed; other
+packages go into your own R library.
+
+The box is shared, so stop jobs you no longer need; they hold on to memory and GPUs.
+Claude asks before running more than three jobs of yours at once.
+
+## Updates
+
+`/plugin marketplace update claude-bigbox`.
+
+The box is shared, so kill crashed jobs; they hold on to memory and GPUs.
+
+## Maintenance
+
+| Path | |
 | --- | --- |
-| `servers.conf` | Server addresses and shared settings. Filled in once for everyone. |
-| `setup.sh` | Interactive setup for your laptop. |
-| `bootstrap.sh` | Sets up your account on the server. Run by `setup.sh`. |
-| `run.sh` | Syncs code and launches a job. |
-| `CLAUDE.md` | Rules Claude follows. |
+| `servers.conf` | Shared settings: jump account, torch CUDA build, cache and data folders, job limit |
+| `skills/server/SKILL.md` | Rules Claude follows on bigbox |
+| `skills/setup/SKILL.md` | The `/bigbox:setup` command |
+| `bin/bigbox-run` | Copies a project to bigbox and starts a job |
+| `bin/bigbox-status` | Shows what is using bigbox's GPUs, CPU, RAM and disk |
+| `lib/connection.sh` | Explains which connection step failed, for both commands |
+| `setup.sh` | Laptop setup |
+| `bootstrap.sh` | Sets up an account on bigbox; run by `setup.sh` |
+| `jumphost/` | The shared jump host account |
+| `.claude-plugin/marketplace.json` | Makes the repo installable |
 
-## Setup (once per laptop)
+New person: `sudo adduser <name>` on bigbox (no sudo rights), then send them the
+details above. Get the fingerprints with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`
+on each server. Send passwords privately, not by email or in a group chat.
 
-```bash
-bash setup.sh        # as your normal user — not sudo
-```
+Removing a laptop: delete its line from `~/.ssh/authorized_keys` in the person's
+bigbox account and from `/home/bigboxjump/.ssh/authorized_keys` on the jump host.
+Lines end with the laptop's `user@hostname`.
 
-It reads the addresses from `servers.conf`, asks for your usernames, then creates a key for this laptop, writes your SSH config, installs the key on both hosts (you'll type your password once per host), checks the connection, and sets up your account on the server if it isn't already.
+Removing a person: `sudo usermod -e 1 <name>` on bigbox, or delete the account.
+`usermod -L` only blocks the password, not SSH keys. To shut out everyone who knew
+the jump password, see `jumphost/README.md`.
 
-Re-running is safe; do it if `servers.conf` changes. To revoke a lost laptop, delete its line from `~/.ssh/authorized_keys` on both hosts.
+Every commit reaches everyone's laptop on their next update, including the
+instructions Claude follows. Keep two-factor login on the GitHub account, and don't
+rename or delete the repo; someone else could take over the name.
 
-**If the jump host uses 2FA:** before starting Claude Code, run this whenever the connection has been idle for 30+ minutes, and approve once:
-
-```bash
-ssh -o BatchMode=no -fN gpubox
-```
-
-## Use it
-
-```bash
-./run.sh myjob train.py --lr 3e-4               # sync code + launch in tmux
-ssh gpubox 'tail -n 30 ~/logs/myjob.log'        # check progress
-rsync -az gpubox:~/work/outputs/ ./outputs/     # pull results
-```
-
-The rules Claude follows are in `CLAUDE.md`.
-
-## Etiquette — the box is shared
-
-- Check `nvidia-smi` and `uptime` before launching.
-- Pin a GPU with `CUDA_VISIBLE_DEVICES` instead of assuming device 0.
-- Use unique tmux job names (`tmux ls` first).
-- Kill your crashed jobs so they don't hold VRAM.
+Don't set a `version` in `marketplace.json`. Without one, every commit is a new
+version.

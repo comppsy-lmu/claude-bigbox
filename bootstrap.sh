@@ -1,47 +1,71 @@
 #!/usr/bin/env bash
-# bootstrap.sh — runs ON THE GPU SERVER, once per account. No sudo. Safe to re-run.
-# Normally started by setup.sh, which passes the settings from servers.conf.
+# bootstrap.sh: set up an account on bigbox. No sudo needed, safe to re-run.
+# setup.sh runs it and passes the settings from servers.conf.
 set -euo pipefail
 
-expand() { local v="${1//\$USER/$USER}"; v="${v//\$HOME/$HOME}"; printf '%s' "${v/#\~/$HOME}"; }
-TORCH_CUDA="${TORCH_CUDA:-cu124}"
-CACHE="$(expand "${CACHE_DIR:-\$HOME/.cache}")"
-DATA="$(expand "${DATA_DIR:-\$HOME/data}")"
-THREADS="${THREADS:-8}"
+# Installing these needs root, so only the admin can fix them.
+need=()
+for tool in tmux rsync curl; do command -v "$tool" >/dev/null || need+=("$tool"); done
+command -v nvidia-smi >/dev/null || need+=("the NVIDIA driver (nvidia-smi)")
+if [ ${#need[@]} -gt 0 ]; then
+  echo "Missing on bigbox; ask the admin to install:" >&2
+  printf '  - %s\n' "${need[@]}" >&2
+  exit 1
+fi
+
 WORK="$HOME/work"
 
-mkdir -p "$WORK" "$DATA" "$HOME/logs" "$HOME/.local/bin" "$CACHE"/{hf,torch,pip,uv,tmp}
+mkdir -p "$WORK" "$DATA_DIR" "$HOME/logs" "$HOME/.local/bin" "$CACHE_DIR/tmp"
 
-# uv: self-contained, installs into ~/.local/bin
-if ! command -v uv >/dev/null && [ ! -x "$HOME/.local/bin/uv" ]; then
+# uv installs into ~/.local/bin
+if [ ! -x "$HOME/.local/bin/uv" ]; then
   curl -LsSf https://astral.sh/uv/install.sh | sh
 fi
 export PATH="$HOME/.local/bin:$PATH"
 
-# Environment every remote command sources
+# micromamba installs non-Python tools from conda-forge
+if [ ! -x "$HOME/.local/bin/micromamba" ]; then
+  case "$(uname -m)" in aarch64) MM=linux-aarch64 ;; *) MM=linux-64 ;; esac
+  curl -fsSLo "$HOME/.local/bin/micromamba" \
+    "https://github.com/mamba-org/micromamba-releases/releases/latest/download/micromamba-$MM"
+  chmod +x "$HOME/.local/bin/micromamba"
+fi
+
+# Sourced by every remote command
 cat > "$HOME/.agentrc" <<EOF
 export PATH="\$HOME/.local/bin:\$PATH"
-export HF_HOME="$CACHE/hf"
-export TORCH_HOME="$CACHE/torch"
-export PIP_CACHE_DIR="$CACHE/pip"
-export UV_CACHE_DIR="$CACHE/uv"
-export TMPDIR="$CACHE/tmp"
-export DATA_DIR="$DATA"
-export OMP_NUM_THREADS=$THREADS MKL_NUM_THREADS=$THREADS
-export OPENBLAS_NUM_THREADS=$THREADS NUMEXPR_NUM_THREADS=$THREADS
+export HF_HOME="$CACHE_DIR/hf"
+export TORCH_HOME="$CACHE_DIR/torch"
+export UV_CACHE_DIR="$CACHE_DIR/uv"
+export TMPDIR="$CACHE_DIR/tmp"
+export DATA_DIR="$DATA_DIR"
+export MAMBA_ROOT_PREFIX="$CACHE_DIR/mamba"
+# uv picks the matching CUDA build whenever torch is installed
+export UV_TORCH_BACKEND="$TORCH_CUDA"
+# conda-forge tools come last, so the system's own versions win
+export PATH="\$PATH:$CACHE_DIR/mamba/envs/tools/bin"
 EOF
-# shellcheck disable=SC1091
 source "$HOME/.agentrc"
+[ -d "$MAMBA_ROOT_PREFIX/envs/tools" ] || micromamba create -y -n tools
 
-cd "$WORK"
-[ -d .venv ] || uv venv --python 3.11
-uv pip install --python "$WORK/.venv/bin/python" torch \
-  --index-url "https://download.pytorch.org/whl/$TORCH_CUDA"
+# R ignores a personal library that doesn't exist yet, and install.packages()
+# then fails in scripts.
+if command -v Rscript >/dev/null; then
+  mkdir -p "$(Rscript -e 'cat(Sys.getenv("R_LIBS_USER"))')"
+fi
 
-"$WORK/.venv/bin/python" - <<'PY'
+# Check the GPUs in a throwaway environment. This also fills uv's cache, so the
+# per-project environments bigbox-run creates install torch in seconds.
+CHECK="$CACHE_DIR/tmp/gpu-check"
+rm -rf "$CHECK"
+uv venv -q --python 3.11 "$CHECK"
+uv pip install -q --python "$CHECK/bin/python" torch numpy
+
+"$CHECK/bin/python" - <<'PY'
 import torch
 print("torch", torch.__version__, "| cuda", torch.version.cuda,
       "| available", torch.cuda.is_available())
-if torch.cuda.is_available():
-    print("device:", torch.cuda.get_device_name(0))
+for i in range(torch.cuda.device_count()):
+    print(f"GPU {i}:", torch.cuda.get_device_name(i))
 PY
+rm -rf "$CHECK"

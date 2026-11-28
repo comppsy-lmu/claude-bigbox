@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# bigbox-run - sync the current project to bigbox and start a job there in tmux.
+set -euo pipefail
+USAGE="usage: [CUDA_VISIBLE_DEVICES=N] [OPENBLAS_NUM_THREADS=N] [BIGBOX_MORE=1] bigbox-run <jobname> <script.py|script.R> [args...]"
+JOB="${1:?$USAGE}"
+SCRIPT="${2:?$USAGE}"
+shift 2
+[[ $JOB =~ ^[A-Za-z0-9_-]+$ ]] || { echo "Job names: letters, digits, - and _ only." >&2; exit 1; }
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+source "$ROOT/servers.conf"
+source "$ROOT/lib/connection.sh"
+ENV="${CUDA_VISIBLE_DEVICES:+CUDA_VISIBLE_DEVICES=$CUDA_VISIBLE_DEVICES }"
+ENV+="${OPENBLAS_NUM_THREADS:+OPENBLAS_NUM_THREADS=$OPENBLAS_NUM_THREADS }"
+case "$SCRIPT" in
+  *.R|*.r) SETUP="true"; RUN="Rscript" ;;
+  # Each project has its own venv; requirements.txt is installed into it before every run.
+  *) SETUP="{ [ -d .venv ] || uv venv -q --python 3.11 .venv; } && { [ ! -f requirements.txt ] || uv pip install -q --python .venv/bin/python -r requirements.txt; }"
+     RUN=".venv/bin/python" ;;
+esac
+
+# Each project gets ~/work/<root folder name> on bigbox.
+cd "$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+PROJECT="${PWD##*/}"
+PROJECT="${PROJECT//[^A-Za-z0-9._-]/_}"
+
+bigbox_check || exit 2
+RUNNING=$(ssh bigbox "tmux ls -F '#{session_name}' 2>/dev/null" || true)
+if grep -qxF "$JOB" <<<"$RUNNING"; then
+  echo "Job '$JOB' is already running. Pick another name or stop it first." >&2; exit 1
+fi
+COUNT=$(grep -c . <<<"$RUNNING" || true)
+if (( COUNT >= MAX_JOBS )) && [[ ${BIGBOX_MORE:-} != 1 ]]; then
+  echo "You already have $COUNT jobs running: $(echo $RUNNING). Ask before starting more; BIGBOX_MORE=1 starts it anyway." >&2
+  exit 3
+fi
+
+rsync -az --exclude .git --exclude .venv --exclude outputs/ ./ "bigbox:~/work/$PROJECT/"
+# Source .agentrc inside tmux: a running tmux server gives new sessions its own
+# environment, not this ssh call's. The command is quoted once for tmux's shell and
+# once more for the ssh login shell. Jobs are the first to go if bigbox runs out of
+# RAM: earlyoom ends the process with the highest oom_score.
+CMD="echo 500 2>/dev/null >/proc/self/oom_score_adj; . ~/.agentrc && { $SETUP && ${ENV}nice -n 10 $RUN $(printf '%q ' "$SCRIPT" "$@"); echo \"[bigbox-run] exit code \$? at \$(date +%FT%T)\"; } 2>&1 | tee ~/logs/$JOB.log"
+ssh bigbox "cd ~/work/$PROJECT && tmux new-session -d -s $JOB $(printf %q "$CMD")"
+
+echo "launched $JOB in ~/work/$PROJECT"
+echo "  results:  rsync -az bigbox:~/work/$PROJECT/outputs/ ./outputs/"

@@ -1,0 +1,11 @@
+{
+  "name": "claude-bigbox",
+  "owner": { "name": "Adrian Steffan" },
+  "plugins": [
+    {
+      "name": "bigbox",
+      "source": "./",
+      "description": "Run heavy Python and R jobs on bigbox, the shared compute server."
+    }
+  ]
+}

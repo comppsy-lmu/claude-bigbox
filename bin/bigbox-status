@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# bigbox-status - what is using bigbox right now: GPUs, CPU, RAM, disk and your jobs.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+source "$ROOT/servers.conf"
+source "$ROOT/lib/connection.sh"
+bigbox_check || exit 2
+ssh bigbox "MAX_JOBS=$MAX_JOBS python3 -" <<'PY'
+import datetime as dt, json, os, pwd, re, subprocess, time, urllib.request
+
+def run(*cmd):
+    return subprocess.run(cmd, capture_output=True, text=True).stdout
+
+def user_of(uid):
+    try:
+        return pwd.getpwuid(uid).pw_name
+    except KeyError:
+        return str(uid)
+
+def label(user):
+    return f"{user[8:]} (Jupyter)" if user.startswith("jupyter-") else user
+
+def who(pid):
+    out = run("ps", "-o", "user=,args=", "-p", str(pid)).strip()
+    if not out:
+        return "?"
+    user, _, args = out.partition(" ")
+    args = args.strip()
+    if "ollama" in args:
+        return "Ollama (Open WebUI and API models)"
+    if "/srv/server.py" in args:
+        return "speech-to-text service"
+    if "rsession" in args:
+        return f"{user} (RStudio)"
+    return f"{label(user)}: {args[:70]}"
+
+def until(stamp):
+    """"in 2 min" for an ISO timestamp with any time zone, such as Ollama's expires_at."""
+    m = re.match(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d+)?(Z|[+-]\d\d:\d\d)?", stamp or "")
+    if not m:
+        return "later"
+    tz = "+00:00" if m.group(2) in (None, "Z") else m.group(2)
+    s = (dt.datetime.fromisoformat(m.group(1) + tz) - dt.datetime.now(dt.timezone.utc)).total_seconds()
+    return f"in {s / 60:.0f} min" if s >= 90 else f"in {max(s, 0):.0f} s"
+
+def procs():
+    """uid, cpu ticks and resident memory (kB) of every process."""
+    out = {}
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            with open(f"/proc/{pid}/stat") as f:
+                fields = f.read().rsplit(")", 1)[1].split()
+            uid = rss = 0
+            with open(f"/proc/{pid}/status") as f:
+                for line in f:
+                    if line.startswith("Uid:"):
+                        uid = int(line.split()[1])
+                    elif line.startswith("VmRSS:"):
+                        rss = int(line.split()[1])
+            out[pid] = (uid, int(fields[11]) + int(fields[12]), rss)
+        except (OSError, IndexError, ValueError):
+            pass
+    return out
+
+gb = lambda mib: mib / 1024
+print(f"bigbox at {time.strftime('%H:%M')} ({os.cpu_count()} CPU threads)")
+
+gpus = {}
+for line in run("nvidia-smi", "--query-gpu=index,uuid,name,memory.used,memory.total,utilization.gpu",
+                "--format=csv,noheader,nounits").splitlines():
+    i, uuid, name, used, total, util = [x.strip() for x in line.split(",")]
+    gpus[uuid] = [f"GPU {i} {name.replace('NVIDIA GeForce ', '')}: {gb(int(used)):.1f} of {gb(int(total)):.1f} GB used, {util}% busy"]
+for line in run("nvidia-smi", "--query-compute-apps=gpu_uuid,pid,used_memory",
+                "--format=csv,noheader,nounits").splitlines():
+    uuid, pid, mem = [x.strip() for x in line.split(",")]
+    if uuid in gpus:
+        gpus[uuid].append(f"    {gb(int(mem)):5.1f} GB  {who(pid)}")
+for lines in gpus.values():
+    print("\n".join(lines))
+for port in (11434, 11435):
+    try:
+        models = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/ps", timeout=3))["models"]
+    except Exception:
+        continue
+    for m in models:
+        print(f"  Ollama :{port} has {m['name']} loaded ({m.get('size_vram', 0) / 1e9:.0f} GB on GPU), "
+              f"unloads {until(m.get('expires_at'))} unless used again")
+
+before = procs()
+time.sleep(1)
+after = procs()
+ticks = os.sysconf("SC_CLK_TCK")
+cpu, ram = {}, {}
+for pid, (uid, t, rss) in after.items():
+    user = user_of(uid)
+    if pid in before:
+        cpu[user] = cpu.get(user, 0) + (t - before[pid][1]) / ticks * 100
+    ram[user] = ram.get(user, 0) + rss
+def top(d, fmt, least):
+    return ", ".join(fmt(u, v) for u, v in sorted(d.items(), key=lambda kv: -kv[1])[:4] if v >= least)
+load = os.getloadavg()[0]
+print(f"CPU:  load {load:.1f} of {os.cpu_count()}; busiest: {top(cpu, lambda u, v: f'{label(u)} {v / 100:.1f} threads', 50) or 'nobody'}")
+
+mem = {}
+with open("/proc/meminfo") as f:
+    for line in f:
+        k, v = line.split(":")
+        mem[k] = int(v.split()[0]) / 1024 ** 2
+print(f"RAM:  {mem['MemTotal'] - mem['MemAvailable']:.0f} of {mem['MemTotal']:.0f} GB used, "
+      f"{mem['MemAvailable']:.0f} GB available; most: {top(ram, lambda u, v: f'{label(u)} {v / 1024 ** 2:.0f} GB', 1024 ** 2) or 'nobody'}")
+if mem["SwapTotal"]:
+    print(f"Swap: {mem['SwapTotal'] - mem['SwapFree']:.0f} of {mem['SwapTotal']:.0f} GB used")
+since = time.strftime("%Y-%m-%d", time.localtime(time.time() - 86400))
+try:
+    with open("/var/log/bigbox-oom.log") as f:
+        ended = [line.strip() for line in f if line[:10] >= since]
+except OSError:
+    ended = []
+for line in ended[-3:]:
+    print(f"Ended when RAM ran out: {line}")
+
+seen = set()
+for name, path in (("home", os.path.expanduser("~")), ("system", "/")):
+    if os.stat(path).st_dev in seen:
+        continue
+    seen.add(os.stat(path).st_dev)
+    s = os.statvfs(path)
+    free, total = s.f_bavail * s.f_frsize / 1024 ** 3, s.f_blocks * s.f_frsize / 1024 ** 3
+    print(f"Disk: {name} {free:.0f} GB free of {total:.0f} GB")
+
+jobs = run("tmux", "ls", "-F", "#{session_name} #{session_created}").split("\n")
+jobs = [j.split() for j in jobs if j.strip()]
+now = time.time()
+desc = ", ".join(f"{n} ({(now - int(t)) / 3600:.1f} h)" for n, t in jobs) or "none"
+print(f"Your jobs ({len(jobs)} of max {os.environ.get('MAX_JOBS', '?')}): {desc}")
+PY
